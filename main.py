@@ -1,4 +1,5 @@
 import asyncio
+import glob
 import json
 import os
 import threading
@@ -30,12 +31,8 @@ YOUTUBE_SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", "super-secret-key-change-me")
 
-# ---------- Token Expiry Helper (fixed) ----------
+# ---------- Token Expiry Helper ----------
 def get_token_expiry_info():
-    """Returns (days_left, expiry_dt, expired_bool, error_msg).
-    'expired' only means unusable (missing/invalid/no refresh_token).
-    A past access-token expiry is normal and auto-refreshes.
-    """
     if not os.path.exists(TOKEN_FILE):
         return None, None, True, "token.json not found"
     try:
@@ -274,6 +271,15 @@ def upload_video(youtube, file_path, title, description):
     print(f"Uploaded: https://youtu.be/{response['id']}")
     return response["id"]
 
+# ---------- Find generated video ----------
+def find_latest_mp4():
+    # Ignore output.mp4 if not yet created; search whole project dir
+    candidates = glob.glob(os.path.join(BASE_DIR, "**", "*.mp4"), recursive=True)
+    candidates = [c for c in candidates if not c.startswith(os.path.join(BASE_DIR, ".git"))]
+    if not candidates:
+        return None
+    return max(candidates, key=os.path.getmtime)
+
 # ---------- Video Generation ----------
 async def generate_video(topic: str) -> str:
     options = ClaudeAgentOptions(
@@ -298,6 +304,7 @@ async def generate_video(topic: str) -> str:
     )
     video_path = None
     async for message in query(prompt=prompt, options=options):
+        print(f"[SDK] {type(message).__name__} subtype={getattr(message, 'subtype', None)}")
         if isinstance(message, SystemMessage) and message.subtype == "init":
             print("Loaded skills:", message.data.get("skills", []))
         if isinstance(message, ResultMessage) and message.subtype == "success":
@@ -357,10 +364,22 @@ def main():
 
         video_path = None
         try:
-            video_path = asyncio.run(generate_video(idea["topic"]))
+            video_path = asyncio.run(
+                asyncio.wait_for(generate_video(idea["topic"]), timeout=1800)
+            )
+        except asyncio.TimeoutError:
+            print("Generation timed out after 30 min; will retry next hour.")
+            video_path = None
         except Exception as e:
             print(f"Generation error: {e}")
             video_path = None
+
+        # If expected OUTPUT_VIDEO doesn't exist, try to find any generated mp4
+        if not (video_path and os.path.exists(video_path)):
+            found = find_latest_mp4()
+            if found:
+                print(f"Found generated video at: {found}")
+                video_path = found
 
         if video_path and os.path.exists(video_path):
             try:
