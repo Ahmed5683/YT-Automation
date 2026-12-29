@@ -30,30 +30,36 @@ YOUTUBE_SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", "super-secret-key-change-me")
 
-# ---------- Token Expiry Helper ----------
+# ---------- Token Expiry Helper (fixed) ----------
 def get_token_expiry_info():
-    """Returns (days_left, expiry_dt, expired_bool, error_msg)."""
+    """Returns (days_left, expiry_dt, expired_bool, error_msg).
+    'expired' only means unusable (missing/invalid/no refresh_token).
+    A past access-token expiry is normal and auto-refreshes.
+    """
     if not os.path.exists(TOKEN_FILE):
         return None, None, True, "token.json not found"
     try:
         with open(TOKEN_FILE) as f:
             data = json.load(f)
+
+        if not data.get("refresh_token"):
+            return None, None, True, "No refresh_token in token.json"
+
         expiry_str = data.get("expiry")
-        if not expiry_str:
-            return None, None, True, "No expiry field in token.json"
-        # Handle both 'Z' and '+00:00'
-        expiry_str = expiry_str.replace("Z", "+00:00")
-        expiry_dt = datetime.fromisoformat(expiry_str)
-        if expiry_dt.tzinfo is None:
-            expiry_dt = expiry_dt.replace(tzinfo=timezone.utc)
-        now = datetime.now(timezone.utc)
-        delta = expiry_dt - now
-        days_left = delta.total_seconds() / 86400
-        return days_left, expiry_dt, days_left <= 0, None
+        expiry_dt = None
+        days_left = None
+        if expiry_str:
+            expiry_str = expiry_str.replace("Z", "+00:00")
+            expiry_dt = datetime.fromisoformat(expiry_str)
+            if expiry_dt.tzinfo is None:
+                expiry_dt = expiry_dt.replace(tzinfo=timezone.utc)
+            days_left = (expiry_dt - datetime.now(timezone.utc)).total_seconds() / 86400
+
+        return days_left, expiry_dt, False, None
     except Exception as e:
         return None, None, True, f"Error reading token.json: {e}"
 
-# ---------- Dashboard Templates ----------
+# ---------- Templates ----------
 LOGIN_HTML = """
 <!doctype html>
 <html>
@@ -98,56 +104,41 @@ DASHBOARD_HTML = """
   {% if token_error %}
   <div class="alert alert-danger"><strong>Token error:</strong> {{ token_error }}</div>
   {% elif token_expired %}
-  <div class="alert alert-danger"><strong>YouTube token expired!</strong> Re-run get_token.py and update Render Secret File.</div>
+  <div class="alert alert-danger"><strong>token.json is invalid or missing.</strong> Re-run get_token.py and update Render Secret File.</div>
+  {% elif days_left is not none and days_left < 0 %}
+  <div class="alert alert-info"><strong>Access token expired, but refresh_token exists.</strong> It will auto-refresh on upload.</div>
   {% elif days_left is not none and days_left < 2 %}
-  <div class="alert alert-warning"><strong>Token expires soon:</strong> {{ "%.1f"|format(days_left) }} days left. Plan to refresh it.</div>
+  <div class="alert alert-warning"><strong>Access token expires soon:</strong> {{ "%.1f"|format(days_left) }} days left.</div>
   {% endif %}
 
   <div class="row mb-4">
     <div class="col-md-3">
-      <div class="card text-center shadow-sm">
-        <div class="card-body">
-          <h5 class="card-title">Uploaded Today</h5>
-          <h1 class="display-5">{{ today_count }} / 3</h1>
-        </div>
-      </div>
+      <div class="card text-center shadow-sm"><div class="card-body">
+        <h5>Uploaded Today</h5><h1 class="display-5">{{ today_count }} / 3</h1>
+      </div></div>
     </div>
     <div class="col-md-3">
-      <div class="card text-center shadow-sm">
-        <div class="card-body">
-          <h5 class="card-title">Total Ideas</h5>
-          <h1 class="display-5">{{ total_ideas }}</h1>
-        </div>
-      </div>
+      <div class="card text-center shadow-sm"><div class="card-body">
+        <h5>Total Ideas</h5><h1 class="display-5">{{ total_ideas }}</h1>
+      </div></div>
     </div>
     <div class="col-md-3">
-      <div class="card text-center shadow-sm">
-        <div class="card-body">
-          <h5 class="card-title">Remaining</h5>
-          <h1 class="display-5">{{ remaining }}</h1>
-        </div>
-      </div>
+      <div class="card text-center shadow-sm"><div class="card-body">
+        <h5>Remaining</h5><h1 class="display-5">{{ remaining }}</h1>
+      </div></div>
     </div>
     <div class="col-md-3">
-      <div class="card text-center shadow-sm">
-        <div class="card-body">
-          <h5 class="card-title">Token Days Left</h5>
-          <h1 class="display-5">
-            {% if days_left is not none %}
-              {{ "%.1f"|format(days_left) }}
-            {% else %}
-              —
-            {% endif %}
-          </h1>
-          {% if expiry_str %}<small class="text-muted">Expires {{ expiry_str[:10] }}</small>{% endif %}
-        </div>
-      </div>
+      <div class="card text-center shadow-sm"><div class="card-body">
+        <h5>Token Days Left</h5>
+        <h1 class="display-5">{% if days_left is not none %}{{ "%.1f"|format(days_left) }}{% else %}—{% endif %}</h1>
+        {% if expiry_str %}<small class="text-muted">Expires {{ expiry_str[:10] }}</small>{% endif %}
+      </div></div>
     </div>
   </div>
 
   <div class="card shadow-sm mb-4">
     <div class="card-body">
-      <h5 class="card-title">Add New Video Idea</h5>
+      <h5>Add New Video Idea</h5>
       <form method="post" action="/add_idea" class="row g-2">
         <div class="col-md-9">
           <input type="text" name="topic" class="form-control" placeholder="Enter topic..." required>
@@ -161,11 +152,9 @@ DASHBOARD_HTML = """
 
   <div class="card shadow-sm">
     <div class="card-body">
-      <h5 class="card-title">Video Ideas</h5>
+      <h5>Video Ideas</h5>
       <table class="table table-striped align-middle">
-        <thead>
-          <tr><th>#</th><th>Topic</th><th>Used</th><th>Action</th></tr>
-        </thead>
+        <thead><tr><th>#</th><th>Topic</th><th>Used</th><th>Action</th></tr></thead>
         <tbody>
           {% for v in videos %}
           <tr>
@@ -263,7 +252,7 @@ def start_web_server():
     port = int(os.environ.get("PORT", "8080"))
     app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)
 
-# ---------- YouTube Auth ----------
+# ---------- YouTube ----------
 def get_youtube_service():
     if not os.path.exists(TOKEN_FILE):
         raise FileNotFoundError(f"Missing {TOKEN_FILE}")
@@ -295,6 +284,10 @@ async def generate_video(topic: str) -> str:
         env={
             "ANTHROPIC_BASE_URL": FREELM_URL,
             "ANTHROPIC_AUTH_TOKEN": "freelm",
+            "CLAUDE_CODE_MAX_RETRIES": "15",
+            "CLAUDE_CODE_RETRY_WATCHDOG": "1",
+            "CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS": "2000",
+            "CLAUDE_CODE_OVERLOADED_RETRY_MAX_DELAY_MS": "60000",
         },
     )
     prompt = (
@@ -316,16 +309,21 @@ async def generate_video(topic: str) -> str:
 def main():
     threading.Thread(target=start_web_server, daemon=True).start()
 
-    # Print initial token status
     days_left, expiry_dt, expired, err = get_token_expiry_info()
     if err:
         print(f"[TOKEN] ERROR: {err}")
     elif expired:
-        print(f"[TOKEN] EXPIRED. Re-run get_token.py and update Render Secret File.")
+        print("[TOKEN] INVALID. Re-run get_token.py and update Render Secret File.")
+    elif days_left is not None and days_left < 0:
+        print(f"[TOKEN] Access token stale ({days_left:.2f}d) but refresh_token present; will auto-refresh.")
     else:
         print(f"[TOKEN] Valid. Days left: {days_left:.2f} (expires {expiry_dt})")
 
-    youtube = get_youtube_service()
+    youtube = None
+    try:
+        youtube = get_youtube_service()
+    except Exception as e:
+        print(f"[YOUTUBE] Init error: {e}")
 
     while True:
         today = datetime.now(timezone.utc).date().isoformat()
@@ -357,17 +355,24 @@ def main():
         count = data.get("today_count", 0) + 1
         print(f"[{datetime.now(timezone.utc)}] Generating video {count}/3: {idea['topic']}")
 
-        video_path = asyncio.run(generate_video(idea["topic"]))
+        video_path = None
+        try:
+            video_path = asyncio.run(generate_video(idea["topic"]))
+        except Exception as e:
+            print(f"Generation error: {e}")
+            video_path = None
 
         if video_path and os.path.exists(video_path):
             try:
+                if youtube is None:
+                    youtube = get_youtube_service()
                 upload_video(youtube, video_path, idea["topic"], f"Auto-generated: {idea['topic']}")
                 idea["used"] = True
                 data["today_count"] = count
                 with open(IDEAS_FILE, "w") as f:
                     json.dump(data, f, indent=2)
             except RefreshError as e:
-                print(f"[TOKEN] RefreshError during upload: {e}")
+                print(f"[TOKEN] RefreshError: {e}")
                 print("Re-run get_token.py and update Render Secret File.")
             except Exception as e:
                 print(f"Upload error: {e}")
