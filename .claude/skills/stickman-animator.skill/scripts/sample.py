@@ -46,7 +46,8 @@ def draw(t):
     if 6.6<t<8:
         u=((t-6.6)*1.3)%1
         circle(d,cam,(head[0]+52,head[1]+5+u*95),13*(1-u*.4),fill=BLUE,outline=None)
-    im=im.resize((W,H),Image.Resampling.LANCZOS)
+    if im.size != (W, H):
+    im = im.resize((W, H), Image.Resampling.BILINEAR)
     for a,b,s,c in ((.2,2.5,'You reach out.',INK),(2.6,4.5,'They pull away.',INK),(4.9,5.9,'SLAM.',RED),(6.0,8.0,'It hurts.',INK),(8.3,10,'Maybe for both.',RED)):
         if a<=t<b: caption(im,s,t-a,color=c)
     return im

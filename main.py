@@ -1,7 +1,14 @@
+import os
+# ---- Low-memory caps (must be set before numpy/onnx/etc.) ----
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+os.environ.setdefault("VECLIB_MAXIMUM_THREADS", "1")
+
 import asyncio
 import glob
 import json
-import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -16,7 +23,6 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-# ---------- Load .env ----------
 load_dotenv()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -31,6 +37,7 @@ YOUTUBE_SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", "super-secret-key-change-me")
 
+
 # ---------- Token Expiry Helper ----------
 def get_token_expiry_info():
     if not os.path.exists(TOKEN_FILE):
@@ -38,7 +45,6 @@ def get_token_expiry_info():
     try:
         with open(TOKEN_FILE) as f:
             data = json.load(f)
-
         if not data.get("refresh_token"):
             return None, None, True, "No refresh_token in token.json"
 
@@ -51,10 +57,10 @@ def get_token_expiry_info():
             if expiry_dt.tzinfo is None:
                 expiry_dt = expiry_dt.replace(tzinfo=timezone.utc)
             days_left = (expiry_dt - datetime.now(timezone.utc)).total_seconds() / 86400
-
         return days_left, expiry_dt, False, None
     except Exception as e:
         return None, None, True, f"Error reading token.json: {e}"
+
 
 # ---------- Templates ----------
 LOGIN_HTML = """
@@ -174,6 +180,7 @@ DASHBOARD_HTML = """
 </html>
 """
 
+
 def login_required(f):
     @wraps(f)
     def wrapper(*args, **kwargs):
@@ -181,6 +188,7 @@ def login_required(f):
             return redirect(url_for("login"))
         return f(*args, **kwargs)
     return wrapper
+
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
@@ -192,14 +200,17 @@ def login():
         error = "Wrong password"
     return render_template_string(LOGIN_HTML, error=error)
 
+
 @app.route("/logout")
 def logout():
     session.clear()
     return redirect(url_for("login"))
 
+
 @app.route("/health")
 def health():
     return "ok", 200
+
 
 @app.route("/", methods=["GET"])
 @login_required
@@ -220,6 +231,7 @@ def dashboard():
         token_error=err,
     )
 
+
 @app.route("/add_idea", methods=["POST"])
 @login_required
 def add_idea():
@@ -235,6 +247,7 @@ def add_idea():
             json.dump(data, f, indent=2)
     return redirect(url_for("dashboard"))
 
+
 @app.route("/delete_idea/<int:idea_id>", methods=["POST"])
 @login_required
 def delete_idea(idea_id):
@@ -245,9 +258,11 @@ def delete_idea(idea_id):
         json.dump(data, f, indent=2)
     return redirect(url_for("dashboard"))
 
+
 def start_web_server():
     port = int(os.environ.get("PORT", "8080"))
     app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)
+
 
 # ---------- YouTube ----------
 def get_youtube_service():
@@ -255,6 +270,7 @@ def get_youtube_service():
         raise FileNotFoundError(f"Missing {TOKEN_FILE}")
     creds = Credentials.from_authorized_user_file(TOKEN_FILE, YOUTUBE_SCOPES)
     return build("youtube", "v3", credentials=creds)
+
 
 def upload_video(youtube, file_path, title, description):
     body = {
@@ -271,14 +287,15 @@ def upload_video(youtube, file_path, title, description):
     print(f"Uploaded: https://youtu.be/{response['id']}")
     return response["id"]
 
+
 # ---------- Find generated video ----------
 def find_latest_mp4():
-    # Ignore output.mp4 if not yet created; search whole project dir
     candidates = glob.glob(os.path.join(BASE_DIR, "**", "*.mp4"), recursive=True)
-    candidates = [c for c in candidates if not c.startswith(os.path.join(BASE_DIR, ".git"))]
+    candidates = [c for c in candidates if ".git" not in c]
     if not candidates:
         return None
     return max(candidates, key=os.path.getmtime)
+
 
 # ---------- Video Generation ----------
 async def generate_video(topic: str) -> str:
@@ -294,9 +311,17 @@ async def generate_video(topic: str) -> str:
             "CLAUDE_CODE_RETRY_WATCHDOG": "1",
             "CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS": "2000",
             "CLAUDE_CODE_OVERLOADED_RETRY_MAX_DELAY_MS": "60000",
+            "OMP_NUM_THREADS": "1",
+            "OPENBLAS_NUM_THREADS": "1",
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
         },
     )
     prompt = (
+        "IMPORTANT MEMORY RULE: Run the 3 skills SEQUENTIALLY, never in parallel. "
+        "First finish kokoro-voiceover for ALL lines and let its process exit to free the ONNX model memory. "
+        "Only after that, run stickman-animator to render frames. "
+        "Do not load kokoro ONNX and stickman rendering at the same time.\n\n"
         "Use my installed skills (directing-stickman-videos.skill, kokoro-voiceover.skill, stickman-animator.skill) "
         f"to generate a complete animated stickman video with voiceover about: {topic}. "
         f"Follow the instructions inside each SKILL.md exactly. "
@@ -311,6 +336,7 @@ async def generate_video(topic: str) -> str:
             print("Agent result:", message.result)
             video_path = OUTPUT_VIDEO
     return video_path
+
 
 # ---------- Main Loop ----------
 def main():
@@ -374,7 +400,6 @@ def main():
             print(f"Generation error: {e}")
             video_path = None
 
-        # If expected OUTPUT_VIDEO doesn't exist, try to find any generated mp4
         if not (video_path and os.path.exists(video_path)):
             found = find_latest_mp4()
             if found:
@@ -403,6 +428,7 @@ def main():
             print("Video generation failed; retrying next hour.")
 
         time.sleep(3600)
+
 
 if __name__ == "__main__":
     main()

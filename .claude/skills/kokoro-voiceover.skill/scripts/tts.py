@@ -1,4 +1,7 @@
 import json,sys,wave,os
+import os
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 import numpy as np, onnxruntime as rt
 m,lines,out=sys.argv[1:4]; voice=sys.argv[4] if len(sys.argv)>4 else 'af_heart'
 vocab=json.load(open(os.path.join(m,'config.json'),encoding='utf-8'))['vocab']
