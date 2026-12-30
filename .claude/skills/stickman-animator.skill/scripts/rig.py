@@ -217,22 +217,22 @@ def sfx(kind):
 
 
 def render(out, seconds, draw, sounds, voices=()):
-    """Low-memory streaming render: one frame in RAM at a time."""
     tmp = tempfile.mkdtemp()
     v = f'{tmp}/v.mp4'
     a = f'{tmp}/a.wav'
 
     ffmpeg_v = [
-        'ffmpeg', '-v', 'error', '-y',
+        'ffmpeg', '-v', 'quiet', '-nostats',
         '-f', 'rawvideo', '-pix_fmt', 'rgb24',
         '-s', f'{W}x{H}', '-r', str(FPS),
         '-i', '-',
         '-threads', '1',
-        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '30',
         '-pix_fmt', 'yuv420p',
         v,
     ]
-    p = subprocess.Popen(ffmpeg_v, stdin=subprocess.PIPE)
+    p = subprocess.Popen(ffmpeg_v, stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     n_frames = int(seconds * FPS)
     for fi in range(n_frames):
@@ -244,11 +244,12 @@ def render(out, seconds, draw, sounds, voices=()):
             img = img.convert('RGB')
         p.stdin.write(img.tobytes())
         img.close()
+        if fi % 30 == 0:
+            print(f"frame {fi}/{n_frames}", flush=True)
 
     p.stdin.close()
     assert p.wait() == 0
 
-    # --- audio mix ---
     mix = np.zeros(int(seconds * R))
     for at, k in sounds:
         s = sfx(k)
@@ -276,8 +277,10 @@ def render(out, seconds, draw, sounds, voices=()):
     del mix
 
     subprocess.run([
-        'ffmpeg', '-v', 'error', '-y',
+        'ffmpeg', '-v', 'quiet', '-nostats', '-y',
         '-i', v, '-i', a,
-        '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
+        '-c:v', 'copy', '-c:a', 'aac', '-b:a', '96k',
         '-threads', '1', '-movflags', '+faststart', out,
-    ], check=True)
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    print(f"Render done: {out}", flush=True)

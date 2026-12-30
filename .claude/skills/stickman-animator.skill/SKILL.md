@@ -1,4 +1,9 @@
 ---
+
+## CRITICAL MEMORY RULE (Render Free 512MB)
+Run the scene script as its own subprocess: `python3 scene.py output.mp4 [wavs...]`.
+Never import rig/scenery in the same process as kokoro-voiceover.
+
 name: "stickman-animator"
 description: "Make hand-drawn style stick figure videos with code, with original backgrounds and visuals designed fresh for every video, walking, faces, camera cuts, handwritten captions and sound effects. Use when someone wants an animated stickman video, or says one looks plain or static."
 ---

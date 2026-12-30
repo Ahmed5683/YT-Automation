@@ -1,10 +1,13 @@
 import os
-# ---- Low-memory caps (must be set before numpy/onnx/etc.) ----
+
+# ---- Hard memory caps BEFORE importing numpy/onnx/etc. ----
+os.environ.setdefault("PYTHONUNBUFFERED", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 os.environ.setdefault("VECLIB_MAXIMUM_THREADS", "1")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import asyncio
 import glob
@@ -38,7 +41,6 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", "super-secret-key-change-me")
 
 
-# ---------- Token Expiry Helper ----------
 def get_token_expiry_info():
     if not os.path.exists(TOKEN_FILE):
         return None, None, True, "token.json not found"
@@ -47,7 +49,6 @@ def get_token_expiry_info():
             data = json.load(f)
         if not data.get("refresh_token"):
             return None, None, True, "No refresh_token in token.json"
-
         expiry_str = data.get("expiry")
         expiry_dt = None
         days_left = None
@@ -62,7 +63,6 @@ def get_token_expiry_info():
         return None, None, True, f"Error reading token.json: {e}"
 
 
-# ---------- Templates ----------
 LOGIN_HTML = """
 <!doctype html>
 <html>
@@ -264,7 +264,6 @@ def start_web_server():
     app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)
 
 
-# ---------- YouTube ----------
 def get_youtube_service():
     if not os.path.exists(TOKEN_FILE):
         raise FileNotFoundError(f"Missing {TOKEN_FILE}")
@@ -283,12 +282,11 @@ def upload_video(youtube, file_path, title, description):
     while response is None:
         status, response = request.next_chunk()
         if status:
-            print(f"Upload progress: {int(status.progress() * 100)}%")
-    print(f"Uploaded: https://youtu.be/{response['id']}")
+            print(f"Upload progress: {int(status.progress() * 100)}%", flush=True)
+    print(f"Uploaded: https://youtu.be/{response['id']}", flush=True)
     return response["id"]
 
 
-# ---------- Find generated video ----------
 def find_latest_mp4():
     candidates = glob.glob(os.path.join(BASE_DIR, "**", "*.mp4"), recursive=True)
     candidates = [c for c in candidates if ".git" not in c]
@@ -297,7 +295,6 @@ def find_latest_mp4():
     return max(candidates, key=os.path.getmtime)
 
 
-# ---------- Video Generation ----------
 async def generate_video(topic: str) -> str:
     options = ClaudeAgentOptions(
         cwd=BASE_DIR,
@@ -309,54 +306,62 @@ async def generate_video(topic: str) -> str:
             "ANTHROPIC_AUTH_TOKEN": "freelm",
             "CLAUDE_CODE_MAX_RETRIES": "15",
             "CLAUDE_CODE_RETRY_WATCHDOG": "1",
-            "CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS": "2000",
-            "CLAUDE_CODE_OVERLOADED_RETRY_MAX_DELAY_MS": "60000",
+            "CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS": "3000",
+            "CLAUDE_CODE_OVERLOADED_RETRY_MAX_DELAY_MS": "90000",
             "OMP_NUM_THREADS": "1",
             "OPENBLAS_NUM_THREADS": "1",
             "MKL_NUM_THREADS": "1",
             "NUMEXPR_NUM_THREADS": "1",
+            "VECLIB_MAXIMUM_THREADS": "1",
+            "DISABLE_TELEMETRY": "1",
+            "DISABLE_ERROR_REPORTING": "1",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         },
     )
     prompt = (
-        "IMPORTANT MEMORY RULE: Run the 3 skills SEQUENTIALLY, never in parallel. "
-        "First finish kokoro-voiceover for ALL lines and let its process exit to free the ONNX model memory. "
-        "Only after that, run stickman-animator to render frames. "
-        "Do not load kokoro ONNX and stickman rendering at the same time.\n\n"
+        "CRITICAL MEMORY RULES (Render Free 512MB):\n"
+        "1. Run the 3 skills SEQUENTIALLY, never in parallel.\n"
+        "2. Run kokoro-voiceover FIRST as a separate subprocess "
+        "(python3 -I scripts/tts.py ... af_heart). Wait for it to exit completely "
+        "so the ~120-330MB ONNX model is freed before rendering.\n"
+        "3. Then run stickman-animator scene as a SEPARATE subprocess "
+        "(python3 scene.py output.mp4 [wavs...]). "
+        "Never import rig/scenery/tts in the same process.\n"
+        "4. Do not print every frame/token; print only milestones.\n"
+        "5. Call tools one at a time; do not batch multiple Bash commands in one message.\n\n"
         "Use my installed skills (directing-stickman-videos.skill, kokoro-voiceover.skill, stickman-animator.skill) "
         f"to generate a complete animated stickman video with voiceover about: {topic}. "
-        f"Follow the instructions inside each SKILL.md exactly. "
-        f"Save the final video file to {OUTPUT_VIDEO}."
+        f"Follow each SKILL.md exactly. "
+        f"Save the final video to {OUTPUT_VIDEO}."
     )
     video_path = None
     async for message in query(prompt=prompt, options=options):
-        print(f"[SDK] {type(message).__name__} subtype={getattr(message, 'subtype', None)}")
         if isinstance(message, SystemMessage) and message.subtype == "init":
-            print("Loaded skills:", message.data.get("skills", []))
+            print("Loaded skills:", message.data.get("skills", []), flush=True)
         if isinstance(message, ResultMessage) and message.subtype == "success":
-            print("Agent result:", message.result)
+            print("Agent done:", (message.result or "")[:200], flush=True)
             video_path = OUTPUT_VIDEO
     return video_path
 
 
-# ---------- Main Loop ----------
 def main():
     threading.Thread(target=start_web_server, daemon=True).start()
 
     days_left, expiry_dt, expired, err = get_token_expiry_info()
     if err:
-        print(f"[TOKEN] ERROR: {err}")
+        print(f"[TOKEN] ERROR: {err}", flush=True)
     elif expired:
-        print("[TOKEN] INVALID. Re-run get_token.py and update Render Secret File.")
+        print("[TOKEN] INVALID. Re-run get_token.py and update Render Secret File.", flush=True)
     elif days_left is not None and days_left < 0:
-        print(f"[TOKEN] Access token stale ({days_left:.2f}d) but refresh_token present; will auto-refresh.")
+        print(f"[TOKEN] Access token stale ({days_left:.2f}d) but refresh_token present; will auto-refresh.", flush=True)
     else:
-        print(f"[TOKEN] Valid. Days left: {days_left:.2f} (expires {expiry_dt})")
+        print(f"[TOKEN] Valid. Days left: {days_left:.2f} (expires {expiry_dt})", flush=True)
 
     youtube = None
     try:
         youtube = get_youtube_service()
     except Exception as e:
-        print(f"[YOUTUBE] Init error: {e}")
+        print(f"[YOUTUBE] Init error: {e}", flush=True)
 
     while True:
         today = datetime.now(timezone.utc).date().isoformat()
@@ -370,7 +375,7 @@ def main():
                 v["used"] = False
 
         if data.get("today_count", 0) >= 3:
-            print("Already uploaded 3 videos today. Sleeping 1 hour...")
+            print("Already uploaded 3 videos today. Sleeping 1 hour...", flush=True)
             with open(IDEAS_FILE, "w") as f:
                 json.dump(data, f, indent=2)
             time.sleep(3600)
@@ -378,7 +383,7 @@ def main():
 
         pending = [v for v in data["videos"] if not v.get("used")]
         if not pending:
-            print("No pending ideas. Sleeping 1 hour...")
+            print("No pending ideas. Sleeping 1 hour...", flush=True)
             with open(IDEAS_FILE, "w") as f:
                 json.dump(data, f, indent=2)
             time.sleep(3600)
@@ -386,7 +391,7 @@ def main():
 
         idea = pending[0]
         count = data.get("today_count", 0) + 1
-        print(f"[{datetime.now(timezone.utc)}] Generating video {count}/3: {idea['topic']}")
+        print(f"[{datetime.now(timezone.utc)}] Generating video {count}/3: {idea['topic']}", flush=True)
 
         video_path = None
         try:
@@ -394,16 +399,16 @@ def main():
                 asyncio.wait_for(generate_video(idea["topic"]), timeout=1800)
             )
         except asyncio.TimeoutError:
-            print("Generation timed out after 30 min; will retry next hour.")
+            print("Generation timed out after 30 min; will retry next hour.", flush=True)
             video_path = None
         except Exception as e:
-            print(f"Generation error: {e}")
+            print(f"Generation error: {str(e)[:200]}", flush=True)
             video_path = None
 
         if not (video_path and os.path.exists(video_path)):
             found = find_latest_mp4()
             if found:
-                print(f"Found generated video at: {found}")
+                print(f"Found generated video at: {found}", flush=True)
                 video_path = found
 
         if video_path and os.path.exists(video_path):
@@ -415,17 +420,18 @@ def main():
                 data["today_count"] = count
                 with open(IDEAS_FILE, "w") as f:
                     json.dump(data, f, indent=2)
+                print(f"Uploaded video for: {idea['topic']}", flush=True)
             except RefreshError as e:
-                print(f"[TOKEN] RefreshError: {e}")
-                print("Re-run get_token.py and update Render Secret File.")
+                print(f"[TOKEN] RefreshError: {e}", flush=True)
+                print("Re-run get_token.py and update Render Secret File.", flush=True)
             except Exception as e:
-                print(f"Upload error: {e}")
+                print(f"Upload failed: {str(e)[:200]}", flush=True)
             try:
                 os.remove(video_path)
             except OSError:
                 pass
         else:
-            print("Video generation failed; retrying next hour.")
+            print("Video generation failed; retrying next hour.", flush=True)
 
         time.sleep(3600)
 

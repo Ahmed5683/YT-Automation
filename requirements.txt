@@ -5,3 +5,7 @@ google-auth-httplib2
 freelm
 python-dotenv
 flask
+kokoro-onnx
+onnxruntime
+numpy
+Pillow
